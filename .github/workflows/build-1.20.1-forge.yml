@@ -1,0 +1,71 @@
+name: Build 1.20.1 Forge
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'dev/authlib-2.x-4.x'
+    paths:
+      - '.github/workflows/build-1.20.1-forge.yml'
+      - 'src/**'
+      - 'versions/**'
+      - 'gradle/**'
+      - 'build.gradle'
+      - 'gradle.properties'
+      - 'settings.gradle'
+      - 'settings.json'
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build 1.20.1 Forge
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@v4
+
+      # 只构建 1.20.1-forge 一个模块，用 JDK 17 即可，不需要 21/25。
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Build 1.20.1-forge only
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew :1.20.1-forge:build :1.20.1-forge:shadowJar :1.20.1-forge:remapJar :1.20.1-forge:sourcesJar \
+            --stacktrace --console=plain 2>&1 | tee build.log
+
+      # 失败时把关键报错行写成注解，页面顶部的 Annotations 就能直接看到原因。
+      - name: Report build errors
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f build.log ]; then
+            grep -nE 'error:|FAILED|Execution failed|What went wrong|Caused by:|Exception|Could not' build.log \
+              | head -30 | while IFS= read -r line; do echo "::error::$line"; done
+          fi
+
+      - name: Upload jars
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: multiyggdrasil-1.20.1-forge
+          path: |
+            versions/1.20.1-forge/build/libs/*.jar
+          if-no-files-found: error
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-1.20.1-forge
+          path: |
+            versions/1.20.1-forge/build/reports/tests/
+          if-no-files-found: ignore

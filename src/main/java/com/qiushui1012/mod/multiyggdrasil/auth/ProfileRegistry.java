@@ -4,8 +4,15 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 import com.mojang.authlib.GameProfile;
-import com.qiushui1012.mod.multiyggdrasil.MultiYggdrasil;
 import com.qiushui1012.mod.multiyggdrasil.config.ConfigAgent;
+
+//#if MC < 11800
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+//#else
+//$$ import com.mojang.logging.LogUtils;
+//$$ import org.slf4j.Logger;
+//#endif
 
 import java.io.IOException;
 import java.lang.reflect.Type;
@@ -32,6 +39,11 @@ import java.util.UUID;
  * 保证同一账户再次登录时得到相同的名字和 UUID，改名只在名字已被占用时发生一次。
  */
 public final class ProfileRegistry {
+    //#if MC < 11800
+    private static final Logger LOGGER = LogManager.getLogger();
+    //#else
+    //$$ private static final Logger LOGGER = LogUtils.getLogger();
+    //#endif
     private static final String FILE_NAME = "multiyggdrasil-profiles.json";
     private static final String FILE_PROPERTY = "multiyggdrasil.profileFile";
     private static final Gson GSON = new GsonBuilder()
@@ -80,7 +92,7 @@ public final class ProfileRegistry {
         try {
             return ConfigAgent.configDir().resolve(FILE_NAME);
         } catch (Throwable t) {
-            MultiYggdrasil.LOGGER.warn("Cannot locate config directory, profile registry uses ./config/{}", FILE_NAME, t);
+            LOGGER.warn("Cannot locate config directory, profile registry uses ./config/{}", FILE_NAME, t);
             return Paths.get("config", FILE_NAME);
         }
     }
@@ -108,7 +120,7 @@ public final class ProfileRegistry {
                 finalName = incrementString(finalName);
             }
             if (!finalName.equals(login)) {
-                MultiYggdrasil.LOGGER.warn(
+                LOGGER.warn(
                     "The name {} from {} is occupied, change it to {}.", login, sourceName, finalName
                 );
             }
@@ -116,7 +128,7 @@ public final class ProfileRegistry {
             accounts.put(key, stored);
             names.put(lower(finalName), key);
             save();
-            MultiYggdrasil.LOGGER.info(
+            LOGGER.info(
                 "Assigned in-game identity {} ({}) for {} from {}", finalName, stored.uuid, login, sourceName
             );
         }
@@ -202,11 +214,11 @@ public final class ProfileRegistry {
                 try {
                     UUID.fromString(stored.uuid);
                 } catch (IllegalArgumentException e) {
-                    MultiYggdrasil.LOGGER.warn("Skipping invalid profile entry {} in {}", entry.getKey(), file);
+                    LOGGER.warn("Skipping invalid profile entry {} in {}", entry.getKey(), file);
                     continue;
                 }
                 if (names.containsKey(lower(stored.name))) {
-                    MultiYggdrasil.LOGGER.warn(
+                    LOGGER.warn(
                         "Skipping duplicated profile name {} for {} in {}", stored.name, entry.getKey(), file
                     );
                     continue;
@@ -215,7 +227,7 @@ public final class ProfileRegistry {
                 names.put(lower(stored.name), entry.getKey());
             }
         } catch (Exception e) {
-            MultiYggdrasil.LOGGER.error("Cannot read profile registry {}, starting with an empty one.", file, e);
+            LOGGER.error("Cannot read profile registry {}, starting with an empty one.", file, e);
             accounts.clear();
             names.clear();
             try {
@@ -248,7 +260,7 @@ public final class ProfileRegistry {
                 Files.deleteIfExists(temp);
             }
         } catch (IOException e) {
-            MultiYggdrasil.LOGGER.error("Cannot save profile registry to {}", file, e);
+            LOGGER.error("Cannot save profile registry to {}", file, e);
         }
     }
 
