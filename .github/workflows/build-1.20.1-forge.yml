@@ -28,11 +28,12 @@ jobs:
           persist-credentials: false
       - uses: gradle/actions/wrapper-validation@v4
 
-      # 只构建 1.20.1-forge 一个模块，用 JDK 17 即可，不需要 21/25。
+      # Gradle 本身用 JDK 21 运行（构建脚本类路径上的 unpick 3.0.0-beta.13 等依赖要求 JVM 21），
+      # 产物字节码仍由 build.gradle 的 sourceCompatibility/release 控制为 Java 17。
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
       - uses: gradle/actions/setup-gradle@v6
 
       - name: Build 1.20.1-forge only
