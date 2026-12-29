@@ -148,7 +148,8 @@ public class MultiYggdrasilMcSessionService extends HttpMinecraftSessionService 
                 if (response == null || response.getId() == null) {
                     continue;
                 }
-                GameProfile result = new GameProfile(response.getId(), user.getName());
+                // 名字查重与离线 UUID 规则见 ProfileRegistry：重名时递增后缀，UUID 按最终名字计算。
+                GameProfile result = ProfileRegistry.instance().assign(sourceNames.get(i), response.getId(), user.getName());
                 AuthenticatedSource.copyProperties(result, response.getProperties());
                 AuthenticatedSource.record(result, sourceNames.get(i));
                 return result;
@@ -239,6 +240,10 @@ public class MultiYggdrasilMcSessionService extends HttpMinecraftSessionService 
     }
 
     protected GameProfile fillGameProfile(final GameProfile profile, final boolean requireSecure) {
+        if (ProfileRegistry.instance().isAssigned(profile)) {
+            // 游戏内身份用的是离线 UUID，按 UUID 回查认证源必然查不到，皮肤属性在登录时已经注入。
+            return profile;
+        }
         try {
             String path = "profile/" + UUIDTypeAdapter.fromUUID(profile.getId()) + "?unsigned=" + !requireSecure;
             final MinecraftProfilePropertiesResponse response = RequestUtil.makeRequest(

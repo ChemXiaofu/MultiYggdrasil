@@ -78,6 +78,16 @@ ordinal = 2
 | 7.0.61        | 1.21.9~1.21.11 |    ❌     |      ❌       |      ✅      |      ✅       |      ✅       |
 
 
+## 名字查重与离线 UUID（本分支新增）
+
+本分支的登录行为与 MultiLogin 的 `nameCorrect: true` + `initUUID: OFFLINE` 对齐：
+
+- 玩家通过任一认证源验证后，若登录名已被其他账户占用（不区分大小写），按 MultiLogin 的规则在末尾追加/递增数字：`Steve` → `Steve1` → `Steve2` … `Steve9` → `Steve10`（首字符数字从 1 开始，空名字得到 `1`）。
+- 游戏内 UUID 取最终名字的离线 UUID：`UUID.nameUUIDFromBytes(("OfflinePlayer:" + 名字).getBytes(UTF_8))`。
+- 账户与最终名字、UUID 的对应关系保存在 `config/multiyggdrasil-profiles.json`（可用系统属性 `-Dmultiyggdrasil.profileFile=<路径>` 改位置）。同一账户再次登录始终得到相同身份；删除该文件等于清空已分配的名字。请把它和世界一起备份。
+- 不要随意重命名 `config/multiyggdrasil.ini` 里的认证源配置节名称：登记表以配置节名区分来源，改名会被当成新账户而触发重名追加。
+- 已知坑：`nameCorrect` 只检查本登记表里的账户，且不会检查正版/外置源上是否已存在同名在线档案；登录名已满 16 字符时追加数字可能超过原版名字长度限制。
+
 ## 版本支持情况
 |   Minecraft    | Forge | Fabric | NeoForge |
 |:--------------:|:-----:|:------:|:--------:|

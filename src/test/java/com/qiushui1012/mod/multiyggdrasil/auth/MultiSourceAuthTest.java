@@ -22,6 +22,7 @@ import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -62,6 +63,7 @@ public class MultiSourceAuthTest {
 
     @Before
     public void start() throws IOException {
+        ProfileRegistry.resetForTests(Files.createTempDirectory("multiyggdrasil-test").resolve("profiles.json"));
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         reply("/", 503, "");
         server.start();
@@ -106,6 +108,13 @@ public class MultiSourceAuthTest {
         server.createContext(path, exchange -> send(exchange, status, body));
     }
 
+    private static GameProfile inGameProfile(String name) {
+        return new GameProfile(
+            UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(StandardCharsets.UTF_8)),
+            name
+        );
+    }
+
     private void replyWithToken(String path, String accessToken) {
         server.createContext(path, exchange -> {
             try (InputStreamReader reader = new InputStreamReader(exchange.getRequestBody(), StandardCharsets.UTF_8)) {
@@ -143,14 +152,14 @@ public class MultiSourceAuthTest {
         reply("/first" + CHECK, 204, "");
         reply("/second" + CHECK, 200, "{\"name\":\"example\"}");
         reply("/third" + CHECK, 200, PROFILE);
-        assertEquals(player, sessions.hasJoinedServer(new GameProfile(null, "example"), "server", null));
+        assertEquals(inGameProfile("example"), sessions.hasJoinedServer(new GameProfile(null, "example"), "server", null));
     }
 
     @Test
     public void stopsAtFirstValidSessionAfterOutage() throws Exception {
         reply("/first" + CHECK, 503, "{}");
         reply("/second" + CHECK, 200, PROFILE);
-        assertEquals(player, sessions.hasJoinedServer(player, "server", null));
+        assertEquals(inGameProfile("example"), sessions.hasJoinedServer(player, "server", null));
         assertEquals(2, requests.size());
     }
 
@@ -162,7 +171,7 @@ public class MultiSourceAuthTest {
         reply("/second" + CHECK, 200, "{}");
         reply("/third" + CHECK, 200, supplied);
         GameProfile login = sessions.hasJoinedServer(player, "server", null);
-        assertEquals(player, login);
+        assertEquals(inGameProfile("example"), login);
         assertEquals("third", AuthenticatedSource.get(login));
         assertNull(AuthenticatedSource.get(player));
         assertFalse(login.getProperties().containsKey(marker));
