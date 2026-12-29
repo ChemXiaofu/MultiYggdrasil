@@ -40,6 +40,7 @@ jobs:
         run: |
           set -o pipefail
           ./gradlew :1.20.1-forge:build :1.20.1-forge:shadowJar :1.20.1-forge:remapJar :1.20.1-forge:sourcesJar \
+            -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=500 \
             --stacktrace --console=plain 2>&1 | tee build.log
 
       # 失败时把关键报错行写成注解，页面顶部的 Annotations 就能直接看到原因。
@@ -60,6 +61,14 @@ jobs:
           path: |
             versions/1.20.1-forge/build/libs/*.jar
           if-no-files-found: error
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-log-1.20.1-forge
+          path: build.log
+          if-no-files-found: ignore
 
       - name: Upload test reports
         if: failure()
