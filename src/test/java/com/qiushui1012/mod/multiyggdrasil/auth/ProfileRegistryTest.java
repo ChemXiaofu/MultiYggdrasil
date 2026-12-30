@@ -100,6 +100,98 @@ public class ProfileRegistryTest {
         assertNotEquals(assigned.getId(), registry.assign("LittleSkin", authB, "Steve").getId());
     }
 
+    @Test
+    public void remapsNewAccountByNameAndPersists() throws IOException {
+        Path dir = Files.createTempDirectory("multiyggdrasil-registry-test");
+        Path file = dir.resolve("profiles.json");
+        Path remap = dir.resolve("multiyggdrasil-uuid-remap.json");
+        UUID legacy = UUID.fromString("069a79f4-44e9-4726-a5be-fca90e38aaf5");
+        Files.write(remap, ("{\"steve\": \"" + legacy + "\"}").getBytes(StandardCharsets.UTF_8));
+
+        ProfileRegistry registry = new ProfileRegistry(file);
+        GameProfile assigned = registry.assign("Official", AUTH_A, "Steve");
+        assertEquals("Steve", assigned.getName());
+        assertEquals(legacy, assigned.getId());
+        assertTrue(registry.isAssigned(assigned));
+        assertFalse(registry.isAssigned(new GameProfile(offlineUuid("Steve"), "Steve")));
+
+        // 重映射一旦应用就写进登记表，删掉规则或重新加载后也不会回退
+        Files.delete(remap);
+        ProfileRegistry reloaded = new ProfileRegistry(file);
+        assertEquals(legacy, reloaded.assign("Official", AUTH_A, "Steve").getId());
+        assertTrue(reloaded.isAssigned(assigned));
+    }
+
+    @Test
+    public void remapsExistingAccountOnNextLogin() throws IOException {
+        Path dir = Files.createTempDirectory("multiyggdrasil-registry-test");
+        Path file = dir.resolve("profiles.json");
+        Path remap = dir.resolve("multiyggdrasil-uuid-remap.json");
+        ProfileRegistry registry = new ProfileRegistry(file);
+        GameProfile before = registry.assign("Official", AUTH_A, "Steve");
+        assertEquals(offlineUuid("Steve"), before.getId());
+
+        // 按当前离线 UUID 匹配已有账户
+        UUID legacy = UUID.fromString("11111111-2222-3333-4444-555555555555");
+        Files.write(remap, ("{\"" + before.getId() + "\": \"" + legacy + "\"}").getBytes(StandardCharsets.UTF_8));
+        GameProfile after = registry.assign("Official", AUTH_A, "Steve");
+        assertEquals(legacy, after.getId());
+        assertEquals("Steve", after.getName());
+        assertTrue(registry.isAssigned(after));
+        assertFalse(registry.isAssigned(before));
+
+        // 规则文件再次改动后，按新规则继续更新
+        UUID newer = UUID.fromString("11111111-2222-3333-4444-666666666666");
+        Files.write(remap, ("{\"steve\": \"" + newer + "\"}").getBytes(StandardCharsets.UTF_8));
+        assertEquals(newer, registry.assign("Official", AUTH_A, "Steve").getId());
+    }
+
+    @Test
+    public void remapsRenamedAccountAndRejectsUuidConflicts() throws IOException {
+        Path dir = Files.createTempDirectory("multiyggdrasil-registry-test");
+        Path file = dir.resolve("profiles.json");
+        Path remap = dir.resolve("multiyggdrasil-uuid-remap.json");
+        ProfileRegistry registry = new ProfileRegistry(file);
+        GameProfile first = registry.assign("Official", AUTH_A, "Alex");
+        GameProfile second = registry.assign("LittleSkin", AUTH_B, "Alex");
+        assertEquals("Alex", first.getName());
+        assertEquals("Alex1", second.getName());
+
+        UUID legacy = UUID.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        Files.write(
+            remap,
+            ("{\"Alex1\": \"" + legacy + "\", \"Alex\": \"" + legacy + "\"}").getBytes(StandardCharsets.UTF_8)
+        );
+        // 先登记的 Alex 拿到目标 UUID，Alex1 与它冲突的规则被忽略并保持离线 UUID
+        assertEquals(legacy, registry.assign("Official", AUTH_A, "Alex").getId());
+        GameProfile secondAfter = registry.assign("LittleSkin", AUTH_B, "Alex");
+        assertEquals("Alex1", secondAfter.getName());
+        assertEquals(offlineUuid("Alex1"), secondAfter.getId());
+    }
+
+    @Test
+    public void remapByAccountKeyAndInvalidRulesAreIgnored() throws IOException {
+        Path dir = Files.createTempDirectory("multiyggdrasil-registry-test");
+        Path file = dir.resolve("profiles.json");
+        Path remap = dir.resolve("multiyggdrasil-uuid-remap.json");
+        UUID legacy = UUID.fromString("22222222-3333-4444-5555-666666666666");
+        Files.write(
+            remap,
+            ("{\"official|" + AUTH_A + "\": \"" + legacy + "\", \"bad\": \"not-a-uuid\"}")
+                .getBytes(StandardCharsets.UTF_8)
+        );
+        ProfileRegistry registry = new ProfileRegistry(file);
+        assertEquals(legacy, registry.assign("Official", AUTH_A, "Steve").getId());
+        // 非法条目被忽略，其他账户仍按离线 UUID 分配
+        GameProfile other = registry.assign("LittleSkin", AUTH_B, "Alex");
+        assertEquals(offlineUuid("Alex"), other.getId());
+
+        // 规则文件损坏时保留上一份有效规则，不影响登录
+        Files.write(remap, "{broken".getBytes(StandardCharsets.UTF_8));
+        assertEquals(other, registry.assign("LittleSkin", AUTH_B, "Alex"));
+        assertEquals(legacy, registry.assign("Official", AUTH_A, "Steve").getId());
+    }
+
     private static ProfileRegistry registry() throws IOException {
         return new ProfileRegistry(tempFile());
     }

@@ -88,6 +88,24 @@ ordinal = 2
 - 不要随意重命名 `config/multiyggdrasil.ini` 里的认证源配置节名称：登记表以配置节名区分来源，改名会被当成新账户而触发重名追加。
 - 已知坑：`nameCorrect` 只检查本登记表里的账户，且不会检查正版/外置源上是否已存在同名在线档案；登录名已满 16 字符时追加数字可能超过原版名字长度限制。
 
+## UUID 手动重映射（本分支新增）
+
+启用 MultiLogin 之前就进过服的玩家，旧数据（`world/playerdata/<旧UUID>.dat`、进度、统计等）可能不是按离线 UUID 保存的。可在 `config/multiyggdrasil-uuid-remap.json`（与 `multiyggdrasil-profiles.json` 同目录，可用 `-Dmultiyggdrasil.remapFile=<路径>` 改位置）中手动把游戏内 UUID 改回旧 UUID：
+
+```json
+{
+  "Steve": "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+  "11111111-2222-3333-4444-555555555555": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+  "Official|00000000-0000-0000-0000-00000000000a": "cccccccc-dddd-eeee-ffff-000000000000"
+}
+```
+
+- 规则键（不区分大小写）按以下顺序匹配：最终名字 → 登录名（仅首次分配时）→ 当前/默认离线 UUID → `来源配置节名|认证账户UUID`。
+- 新玩家首次登录时直接采用规则指定的 UUID；已有玩家（已写入 `multiyggdrasil-profiles.json`）在规则文件改动后的下一次有人登录时自动更新，无需重启服务端。
+- 每个规则只应用一次：应用的 UUID 会写回 `multiyggdrasil-profiles.json`，之后删掉规则或删掉重映射文件都不会退回离线 UUID（要改回请再写一条指向新目标的规则）。
+- 若目标 UUID 已被另一个账户占用，该条规则会被忽略并打印 WARN，该玩家保持原 UUID；非法 JSON 或非法 UUID 条目同样被忽略，并保留上一份有效规则。
+- 重映射只改变登录后的游戏内 UUID，不会自动改名或移动玩家数据文件：目标 UUID 是玩家的旧 UUID 时服务端会直接读取旧数据；如果玩家在改 UUID 之前已经用新 UUID 进过服生成了新数据，需要自行合并/替换 `world/playerdata/` 等按 UUID 命名的文件。操作前建议备份 `world` 和 `config/multiyggdrasil-profiles.json`。
+
 ## 认证源故障容错（本分支新增）
 
 - 启动时为每个 `BLESSING_SKIN` 源抓取公钥元数据；若某个源失败（如 HTTPS 证书过期、域名不可达、返回内容异常），现在只打印 WARN 并跳过该源的公钥，服务端照常启动。

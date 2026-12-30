@@ -2,6 +2,7 @@ package com.qiushui1012.mod.multiyggdrasil.auth;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
 import com.mojang.authlib.GameProfile;
 import com.qiushui1012.mod.multiyggdrasil.config.ConfigAgent;
@@ -25,6 +26,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -37,6 +39,10 @@ import java.util.UUID;
  *
  * <p>账户与名字的对应关系写入配置文件目录下的 {@code multiyggdrasil-profiles.json}，
  * 保证同一账户再次登录时得到相同的名字和 UUID，改名只在名字已被占用时发生一次。
+ *
+ * <p>若需要把某些玩家的身份改回旧 UUID（例如启用 MultiLogin 之前就进过服、旧数据不是按离线 UUID 保存的玩家），
+ * 可在同目录下的 {@code multiyggdrasil-uuid-remap.json} 中手动指定重映射规则。
+ * 重映射一经应用会写回登记表，此后即使删除规则也不会回退。
  */
 public final class ProfileRegistry {
     //#if MC < 11800
@@ -46,24 +52,36 @@ public final class ProfileRegistry {
     //#endif
     private static final String FILE_NAME = "multiyggdrasil-profiles.json";
     private static final String FILE_PROPERTY = "multiyggdrasil.profileFile";
+    private static final String REMAP_FILE_NAME = "multiyggdrasil-uuid-remap.json";
+    private static final String REMAP_FILE_PROPERTY = "multiyggdrasil.remapFile";
     private static final Gson GSON = new GsonBuilder()
         .setPrettyPrinting()
         .disableHtmlEscaping()
         .create();
     private static final Type STORAGE_TYPE = new TypeToken<LinkedHashMap<String, Stored>>() {
     }.getType();
+    private static final Type REMAP_TYPE = new TypeToken<LinkedHashMap<String, String>>() {
+    }.getType();
 
     private static volatile ProfileRegistry instance;
 
     private final Path file;
+    private final Path remapFile;
     /** 账户键（来源名 + 认证服务器返回的账户 UUID） -> 已分配的身份 */
     private final Map<String, Stored> accounts = new LinkedHashMap<>();
     /** 小写最终名字 -> 账户键，用于不区分大小写的重名检查 */
     private final Map<String, String> names = new LinkedHashMap<>();
+    /** 小写 UUID -> 账户键，用于重映射时避免两个账户共用一个 UUID */
+    private final Map<String, String> uuids = new LinkedHashMap<>();
+    /** 小写规则键 -> 目标 UUID（规则键可以是最终名字、登录名、当前 UUID 或 来源|认证账户UUID） */
+    private final Map<String, UUID> remaps = new LinkedHashMap<>();
+    private boolean remapsLoaded;
+    private String remapSnapshot;
     private boolean loaded;
 
     ProfileRegistry(Path file) {
         this.file = file;
+        this.remapFile = resolveRemapFile(file);
     }
 
     public static ProfileRegistry instance() {
@@ -97,16 +115,29 @@ public final class ProfileRegistry {
         }
     }
 
+    private static Path resolveRemapFile(Path profileFile) {
+        String override = System.getProperty(REMAP_FILE_PROPERTY);
+        if (override != null && !override.isEmpty()) {
+            return Paths.get(override);
+        }
+        Path parent = profileFile.toAbsolutePath().getParent();
+        return parent == null ? Paths.get(REMAP_FILE_NAME) : parent.resolve(REMAP_FILE_NAME);
+    }
+
     /**
      * 为通过认证的账户分配游戏内身份。
+     *
+     * <p>若存在 UUID 重映射规则（按最终名字、登录名、默认离线 UUID 或账户键匹配），
+     * 新账户直接采用规则指定的 UUID；已有账户在规则文件变化后的下一次登录时同步更新。
      *
      * @param sourceName 认证源名称（配置节名）
      * @param authId     认证源返回的账户 UUID
      * @param loginName  玩家登录名
-     * @return 携带最终名字和离线 UUID 的新档案对象
+     * @return 携带最终名字和目标 UUID 的档案对象
      */
     public synchronized GameProfile assign(String sourceName, UUID authId, String loginName) {
         ensureLoaded();
+        reloadRemapsIfChanged();
         String key = accountKey(sourceName, authId);
         Stored stored = accounts.get(key);
         if (stored == null) {
@@ -124,9 +155,28 @@ public final class ProfileRegistry {
                     "The name {} from {} is occupied, change it to {}.", login, sourceName, finalName
                 );
             }
-            stored = new Stored(finalName, offlineUuid(finalName).toString());
+            UUID offline = offlineUuid(finalName);
+            UUID uuid = remapFor(key, finalName, login, offline.toString());
+            if (uuid == null) {
+                uuid = offline;
+            } else {
+                String owner = uuids.get(lower(uuid.toString()));
+                if (owner != null && !owner.equals(key)) {
+                    LOGGER.warn(
+                        "Cannot remap UUID of {} to {}: already used by {}; keeping offline UUID {}.",
+                        finalName, uuid, owner, offline
+                    );
+                    uuid = offline;
+                } else if (!uuid.equals(offline)) {
+                    LOGGER.info(
+                        "Using remapped UUID {} for {} (offline UUID would be {}).", uuid, finalName, offline
+                    );
+                }
+            }
+            stored = new Stored(finalName, uuid.toString());
             accounts.put(key, stored);
             names.put(lower(finalName), key);
+            uuids.put(lower(stored.uuid), key);
             save();
             LOGGER.info(
                 "Assigned in-game identity {} ({}) for {} from {}", finalName, stored.uuid, login, sourceName
@@ -135,7 +185,7 @@ public final class ProfileRegistry {
         return new GameProfile(UUID.fromString(stored.uuid), stored.name);
     }
 
-    /** 该档案是否是由本登记表分配的离线 UUID 身份（用于跳过按 Yggdrasil UUID 查皮肤的网络请求）。 */
+    /** 该档案是否是由本登记表分配的身份（用于跳过按 Yggdrasil UUID 查皮肤的网络请求）。 */
     public synchronized boolean isAssigned(GameProfile profile) {
         if (profile == null || profile.getId() == null || profile.getName() == null) {
             return false;
@@ -152,6 +202,10 @@ public final class ProfileRegistry {
 
     public Path file() {
         return file;
+    }
+
+    public Path remapFile() {
+        return remapFile;
     }
 
     private static String accountKey(String sourceName, UUID authId) {
@@ -191,53 +245,182 @@ public final class ProfileRegistry {
         return source + "1";
     }
 
+    /**
+     * 查找适用于该账户的 UUID 重映射目标。匹配顺序：
+     * 最终名字（不区分大小写）→ 登录名（仅新账户，不区分大小写）→ 当前/默认 UUID → 账户键（{@code 来源|认证UUID}）。
+     * 规则键均不区分大小写。
+     */
+    private UUID remapFor(String key, String finalName, String loginName, String currentUuid) {
+        UUID target = null;
+        if (finalName != null) {
+            target = remaps.get(lower(finalName));
+        }
+        if (target == null && loginName != null) {
+            target = remaps.get(lower(loginName));
+        }
+        if (target == null && currentUuid != null) {
+            target = remaps.get(lower(currentUuid));
+        }
+        if (target == null) {
+            target = remaps.get(lower(key));
+        }
+        return target;
+    }
+
     private void ensureLoaded() {
         if (loaded) {
             return;
         }
         loaded = true;
-        if (!Files.isRegularFile(file)) {
-            return;
+        if (Files.isRegularFile(file)) {
+            try {
+                String json = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+                LinkedHashMap<String, Stored> parsed = GSON.fromJson(json, STORAGE_TYPE);
+                if (parsed != null) {
+                    for (Map.Entry<String, Stored> entry : parsed.entrySet()) {
+                        Stored stored = entry.getValue();
+                        if (stored == null || stored.name == null || stored.uuid == null) {
+                            continue;
+                        }
+                        stored.name = sanitizeName(stored.name);
+                        try {
+                            stored.uuid = UUID.fromString(stored.uuid).toString();
+                        } catch (IllegalArgumentException e) {
+                            LOGGER.warn("Skipping invalid profile entry {} in {}", entry.getKey(), file);
+                            continue;
+                        }
+                        if (names.containsKey(lower(stored.name))) {
+                            LOGGER.warn(
+                                "Skipping duplicated profile name {} for {} in {}", stored.name, entry.getKey(), file
+                            );
+                            continue;
+                        }
+                        if (uuids.containsKey(lower(stored.uuid))) {
+                            LOGGER.warn(
+                                "Profile {} ({}) shares UUID {} with {} in {}",
+                                stored.name, entry.getKey(), stored.uuid, uuids.get(lower(stored.uuid)), file
+                            );
+                        }
+                        accounts.put(entry.getKey(), stored);
+                        names.put(lower(stored.name), entry.getKey());
+                        uuids.putIfAbsent(lower(stored.uuid), entry.getKey());
+                    }
+                }
+            } catch (Exception e) {
+                LOGGER.error("Cannot read profile registry {}, starting with an empty one.", file, e);
+                accounts.clear();
+                names.clear();
+                uuids.clear();
+                try {
+                    Files.move(
+                        file,
+                        file.resolveSibling(file.getFileName().toString() + ".corrupt"),
+                        StandardCopyOption.REPLACE_EXISTING
+                    );
+                } catch (IOException ignored) {
+                }
+            }
         }
-        try {
-            String json = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
-            LinkedHashMap<String, Stored> parsed = GSON.fromJson(json, STORAGE_TYPE);
-            if (parsed == null) {
+        // 登记表载入后再应用重映射规则，使已有玩家也能被手动改回旧 UUID。
+        reloadRemapsIfChanged();
+    }
+
+    /**
+     * 重新读取重映射规则文件（若内容有变化），并把新规则应用到已登记的账户。
+     * 每次有玩家登录时调用，因此改完规则无需重启服务端，玩家下次登录即生效。
+     */
+    private void reloadRemapsIfChanged() {
+        String content = null;
+        if (Files.isRegularFile(remapFile)) {
+            try {
+                content = new String(Files.readAllBytes(remapFile), StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                LOGGER.warn("Cannot read UUID remap file {}, keeping previous rules.", remapFile, e);
                 return;
             }
-            for (Map.Entry<String, Stored> entry : parsed.entrySet()) {
-                Stored stored = entry.getValue();
-                if (stored == null || stored.name == null || stored.uuid == null) {
+        }
+        if (remapsLoaded && Objects.equals(content, remapSnapshot)) {
+            return;
+        }
+        remapsLoaded = true;
+        remapSnapshot = content;
+        Map<String, UUID> parsed = parseRemaps(content);
+        if (parsed == null) {
+            // 解析失败（例如文件正编辑到一半）时保留上一次生效的规则。
+            return;
+        }
+        remaps.clear();
+        remaps.putAll(parsed);
+        if (!remaps.isEmpty()) {
+            LOGGER.info("Loaded {} UUID remap rule(s) from {}.", remaps.size(), remapFile);
+        }
+        applyRemaps();
+    }
+
+    private Map<String, UUID> parseRemaps(String content) {
+        if (content == null) {
+            return new LinkedHashMap<>();
+        }
+        try {
+            LinkedHashMap<String, String> raw = GSON.fromJson(content, REMAP_TYPE);
+            Map<String, UUID> result = new LinkedHashMap<>();
+            if (raw == null) {
+                return result;
+            }
+            for (Map.Entry<String, String> entry : raw.entrySet()) {
+                String key = entry.getKey();
+                String value = entry.getValue();
+                if (key == null || key.trim().isEmpty()) {
                     continue;
                 }
-                stored.name = sanitizeName(stored.name);
+                if (value == null) {
+                    LOGGER.warn("Ignoring UUID remap rule '{}' without a target UUID in {}.", key, remapFile);
+                    continue;
+                }
                 try {
-                    UUID.fromString(stored.uuid);
+                    result.put(lower(key.trim()), UUID.fromString(value.trim()));
                 } catch (IllegalArgumentException e) {
-                    LOGGER.warn("Skipping invalid profile entry {} in {}", entry.getKey(), file);
-                    continue;
+                    LOGGER.warn("Ignoring UUID remap rule '{}' with invalid UUID '{}' in {}.", key, value, remapFile);
                 }
-                if (names.containsKey(lower(stored.name))) {
-                    LOGGER.warn(
-                        "Skipping duplicated profile name {} for {} in {}", stored.name, entry.getKey(), file
-                    );
-                    continue;
-                }
-                accounts.put(entry.getKey(), stored);
-                names.put(lower(stored.name), entry.getKey());
             }
-        } catch (Exception e) {
-            LOGGER.error("Cannot read profile registry {}, starting with an empty one.", file, e);
-            accounts.clear();
-            names.clear();
-            try {
-                Files.move(
-                    file,
-                    file.resolveSibling(file.getFileName().toString() + ".corrupt"),
-                    StandardCopyOption.REPLACE_EXISTING
+            return result;
+        } catch (JsonParseException e) {
+            LOGGER.warn("Cannot parse UUID remap file {}, keeping previous rules.", remapFile, e);
+            return null;
+        }
+    }
+
+    private void applyRemaps() {
+        if (remaps.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        for (Map.Entry<String, Stored> entry : accounts.entrySet()) {
+            String key = entry.getKey();
+            Stored stored = entry.getValue();
+            UUID target = remapFor(key, stored.name, null, stored.uuid);
+            if (target == null || target.toString().equalsIgnoreCase(stored.uuid)) {
+                continue;
+            }
+            String owner = uuids.get(lower(target.toString()));
+            if (owner != null && !owner.equals(key)) {
+                LOGGER.warn(
+                    "Cannot remap UUID of {} ({}) to {}: already used by {}.",
+                    stored.name, stored.uuid, target, owner
                 );
-            } catch (IOException ignored) {
+                continue;
             }
+            LOGGER.info("Remapped UUID of {} from {} to {}.", stored.name, stored.uuid, target);
+            String oldKey = lower(stored.uuid);
+            if (key.equals(uuids.get(oldKey))) {
+                uuids.remove(oldKey);
+            }
+            stored.uuid = target.toString();
+            uuids.put(lower(stored.uuid), key);
+            changed = true;
+        }
+        if (changed) {
+            save();
         }
     }
 
