@@ -182,7 +182,14 @@ public class ConfigAgent {
     //$$ }
     //$$
     //$$ private static void addPublicKey(String name, String blessingApiRoot) {
-    //$$     Optional<PublicKey> key = ParseUtil.getPublicKey(blessingApiRoot);
+    //$$     Optional<PublicKey> key;
+    //$$     try {
+    //$$         key = ParseUtil.getPublicKey(blessingApiRoot);
+    //$$     } catch (RuntimeException e) {
+    //$$         // 单个源证书过期、域名不可达或元数据异常时只禁用该源，不能让整个服务端起不来。
+    //$$         MultiYggdrasil.LOGGER.warn("Cannot fetch public key from source {}. This source is unavailable for login until its metadata is reachable; other sources are unaffected.", name, e);
+    //$$         return;
+    //$$     }
     //$$     if (key.isEmpty()) {
     //$$         MultiYggdrasil.LOGGER.warn("Cannot fetch key from source {}.", name);
     //$$         return;
