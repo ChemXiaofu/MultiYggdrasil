@@ -23,10 +23,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -140,6 +145,14 @@ public final class ProfileRegistry {
         reloadRemapsIfChanged();
         String key = accountKey(sourceName, authId);
         Stored stored = accounts.get(key);
+        if (stored != null) {
+            // 旧版登记表没有记录原始登录名，补写后重名被改名的账户也能按登录名找回来源。
+            String login = sanitizeName(loginName);
+            if (!login.equals(stored.login)) {
+                stored.login = login;
+                save();
+            }
+        }
         if (stored == null) {
             String login = sanitizeName(loginName);
             String finalName = login;
@@ -173,7 +186,7 @@ public final class ProfileRegistry {
                     );
                 }
             }
-            stored = new Stored(finalName, uuid.toString());
+            stored = new Stored(finalName, uuid.toString(), login);
             accounts.put(key, stored);
             names.put(lower(finalName), key);
             uuids.put(lower(stored.uuid), key);
@@ -183,6 +196,33 @@ public final class ProfileRegistry {
             );
         }
         return new GameProfile(UUID.fromString(stored.uuid), stored.name);
+    }
+
+    /**
+     * 按登录名返回该玩家此前认证成功过的认证源名称（按登记表顺序去重），
+     * 供登录校验优先请求已知来源，避免每次都从第一个源开始轮询。
+     *
+     * <p>匹配最终名字或原始登录名，均不区分大小写；重名被追加后缀的账户用原始登录名也能找到。
+     * 同一登录名在不同来源出现过时会返回多个来源，由调用方按顺序依次尝试。
+     */
+    public synchronized List<String> cachedSources(String loginName) {
+        if (loginName == null || loginName.isEmpty()) {
+            return Collections.emptyList();
+        }
+        ensureLoaded();
+        String login = lower(sanitizeName(loginName));
+        Set<String> result = new LinkedHashSet<>();
+        for (Map.Entry<String, Stored> entry : accounts.entrySet()) {
+            Stored stored = entry.getValue();
+            String storedLogin = stored.login == null ? stored.name : stored.login;
+            if (login.equals(lower(stored.name)) || login.equals(lower(storedLogin))) {
+                int split = entry.getKey().lastIndexOf('|');
+                if (split > 0) {
+                    result.add(entry.getKey().substring(0, split));
+                }
+            }
+        }
+        return new ArrayList<>(result);
     }
 
     /** 该档案是否是由本登记表分配的身份（用于跳过按 Yggdrasil UUID 查皮肤的网络请求）。 */
@@ -283,6 +323,7 @@ public final class ProfileRegistry {
                             continue;
                         }
                         stored.name = sanitizeName(stored.name);
+                        stored.login = stored.login == null ? stored.name : sanitizeName(stored.login);
                         try {
                             stored.uuid = UUID.fromString(stored.uuid).toString();
                         } catch (IllegalArgumentException e) {
@@ -450,13 +491,16 @@ public final class ProfileRegistry {
     private static final class Stored {
         String name;
         String uuid;
+        /** 原始登录名（重名被追加后缀时与最终名字不同），旧版登记表载入时回退为最终名字 */
+        String login;
 
         Stored() {
         }
 
-        Stored(String name, String uuid) {
+        Stored(String name, String uuid, String login) {
             this.name = name;
             this.uuid = uuid;
+            this.login = login;
         }
     }
 }

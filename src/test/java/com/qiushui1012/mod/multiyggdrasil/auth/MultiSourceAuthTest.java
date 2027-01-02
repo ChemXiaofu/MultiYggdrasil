@@ -42,6 +42,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -184,6 +185,36 @@ public class MultiSourceAuthTest {
         assertFalse(player.getProperties().containsKey(marker));
         assertTrue(lookup.getProperties().containsKey("textures"));
         assertEquals("third", AuthenticatedSource.get(login));
+    }
+
+    @Test
+    public void triesPreviouslyVerifiedSourceFirst() throws Exception {
+        reply("/third" + CHECK, 200, PROFILE);
+        assertEquals(inGameProfile("example"), sessions.hasJoinedServer(player, "server", null));
+        requests.clear();
+
+        reply("/first" + CHECK, 200, PROFILE);
+        reply("/second" + CHECK, 200, PROFILE);
+        assertEquals(inGameProfile("example"), sessions.hasJoinedServer(new GameProfile(null, "example"), "server", null));
+        assertEquals(1, requests.size());
+        assertEquals("/third" + CHECK, requests.get(0).getPath());
+    }
+
+    @Test
+    public void fallsBackWhenCachedSourceRejects() throws Exception {
+        reply("/third" + CHECK, 200, PROFILE);
+        assertEquals(inGameProfile("example"), sessions.hasJoinedServer(player, "server", null));
+        requests.clear();
+
+        server.removeContext("/third" + CHECK);
+        reply("/third" + CHECK, 403, DENIED);
+        reply("/first" + CHECK, 204, "");
+        reply("/second" + CHECK, 200, PROFILE.replace(UUID_TEXT, UUID.randomUUID().toString().replace("-", "")));
+        assertNotNull(sessions.hasJoinedServer(new GameProfile(null, "example"), "server", null));
+        assertEquals(
+            Arrays.asList("/third" + CHECK, "/first" + CHECK, "/second" + CHECK),
+            Arrays.asList(requests.get(0).getPath(), requests.get(1).getPath(), requests.get(2).getPath())
+        );
     }
 
     @Test

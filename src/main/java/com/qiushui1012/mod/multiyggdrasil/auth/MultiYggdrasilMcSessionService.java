@@ -33,8 +33,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -138,7 +140,7 @@ public class MultiYggdrasilMcSessionService extends HttpMinecraftSessionService 
 
         String query = HttpAuthenticationService.buildQuery(arguments);
         @Nullable AuthenticationUnavailableException unavailable = null;
-        for (int i = 0; i < baseUrls.size(); i++) {
+        for (int i : sourceOrder(user.getName())) {
             URL check = HttpAuthenticationService.constantURL(baseUrls.get(i) + "hasJoined");
             try {
                 HasJoinedMinecraftServerResponse response = RequestUtil.makeRequest(
@@ -163,6 +165,29 @@ public class MultiYggdrasilMcSessionService extends HttpMinecraftSessionService 
             throw unavailable;
         }
         return null;
+    }
+
+    /**
+     * 登录校验的询问顺序：登记表里该玩家此前认证成功的来源排在最前，其余来源按配置顺序随后。
+     * 已知玩家正常只需一次请求；缓存来源不可用或拒绝时仍会回退询问其它来源，不影响换源或迁移玩家。
+     */
+    private List<Integer> sourceOrder(@Nullable String loginName) {
+        List<Integer> order = new ArrayList<>(baseUrls.size());
+        Set<Integer> added = new HashSet<>();
+        for (String cached : ProfileRegistry.instance().cachedSources(loginName)) {
+            for (int i = 0; i < sourceNames.size(); i++) {
+                if (sourceNames.get(i).equalsIgnoreCase(cached) && added.add(i)) {
+                    order.add(i);
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < baseUrls.size(); i++) {
+            if (added.add(i)) {
+                order.add(i);
+            }
+        }
+        return order;
     }
 
     @Override

@@ -7,6 +7,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.UUID;
 
 import static org.junit.Assert.assertEquals;
@@ -190,6 +192,30 @@ public class ProfileRegistryTest {
         Files.write(remap, "{broken".getBytes(StandardCharsets.UTF_8));
         assertEquals(other, registry.assign("LittleSkin", AUTH_B, "Alex"));
         assertEquals(legacy, registry.assign("Official", AUTH_A, "Steve").getId());
+    }
+
+    @Test
+    public void cachesSourceByLoginNameAndPersists() throws IOException {
+        Path file = tempFile();
+        ProfileRegistry registry = new ProfileRegistry(file);
+        assertEquals(Collections.emptyList(), registry.cachedSources("Nobody"));
+        GameProfile official = registry.assign("Official", AUTH_A, "Bob");
+        GameProfile renamed = registry.assign("LittleSkin", AUTH_B, "Bob");
+        registry.assign("NMO", AUTH_C, "Alex");
+        assertEquals("Bob", official.getName());
+        assertEquals("Bob1", renamed.getName());
+
+        // 按登录名匹配（不区分大小写），重名被改名的账户用原始登录名也能找回来源
+        assertEquals(Arrays.asList("Official", "LittleSkin"), registry.cachedSources("bob"));
+        assertEquals(Arrays.asList("Official", "LittleSkin"), registry.cachedSources("Bob"));
+        assertEquals(Collections.singletonList("LittleSkin"), registry.cachedSources("Bob1"));
+        assertEquals(Collections.singletonList("NMO"), registry.cachedSources("ALEX"));
+        assertEquals(Collections.emptyList(), registry.cachedSources(null));
+
+        // 重新加载后仍能按原始登录名找到来源
+        ProfileRegistry reloaded = new ProfileRegistry(file);
+        assertEquals(Arrays.asList("Official", "LittleSkin"), reloaded.cachedSources("bob"));
+        assertEquals(Collections.singletonList("NMO"), reloaded.cachedSources("alex"));
     }
 
     private static ProfileRegistry registry() throws IOException {

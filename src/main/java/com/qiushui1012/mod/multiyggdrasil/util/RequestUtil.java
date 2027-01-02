@@ -45,6 +45,13 @@ import org.apache.logging.log4j.Logger;
 
 public class RequestUtil {
     private static final Logger LOGGER = LogManager.getLogger();
+    /**
+     * 单次请求的连接/读取超时。登录校验要按顺序询问多个认证源，原来 15 秒会让两个失联源
+     * 就吃满原版 30 秒的登录超时；缩短后单个失联源最多拖住几秒。
+     * 可用 -Dmultiyggdrasil.connectTimeoutMs / -Dmultiyggdrasil.readTimeoutMs 覆盖（毫秒）。
+     */
+    private static final int CONNECT_TIMEOUT_MS = positiveInt("multiyggdrasil.connectTimeoutMs", 3000);
+    private static final int READ_TIMEOUT_MS = positiveInt("multiyggdrasil.readTimeoutMs", 5000);
     private static final Gson gson;
 
     static {
@@ -150,10 +157,19 @@ public class RequestUtil {
         Validate.notNull(url);
         LOGGER.debug("Opening connection to {}", url);
         final HttpURLConnection connection = (HttpURLConnection) url.openConnection(proxy);
-        connection.setConnectTimeout(15000);
-        connection.setReadTimeout(15000);
+        connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        connection.setReadTimeout(READ_TIMEOUT_MS);
         connection.setUseCaches(false);
         return connection;
+    }
+
+    private static int positiveInt(String property, int fallback) {
+        try {
+            int value = Integer.parseInt(System.getProperty(property, "").trim());
+            return value > 0 ? value : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
     }
 
     private static class GameProfileSerializer implements JsonSerializer<GameProfile>, JsonDeserializer<GameProfile> {

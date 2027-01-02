@@ -112,6 +112,12 @@ ordinal = 2
 - 故障源在恢复前无法为该源玩家完成登录校验（日志 `Failed to verify property signature`），其他认证源不受影响；证书续期或源恢复后重启服务端即可自动恢复。
 - 上游行为是重试 5 次后抛 `IllegalStateException` 导致整个服务端崩溃，现已改为容错。
 
+## 登录超时与已知来源优先（本分支新增）
+
+- 单次请求超时由 15 秒缩短为连接 3 秒、读取 5 秒，避免个别不可达的认证源长时间拖住登录；可用 JVM 参数 `-Dmultiyggdrasil.connectTimeoutMs=<毫秒>`、`-Dmultiyggdrasil.readTimeoutMs=<毫秒>` 覆盖。
+- 服务端登录校验（`hasJoined`）不再每次都按配置顺序从第一个源轮询：先询问 `multiyggdrasil-profiles.json` 里该玩家此前认证成功的来源，命中即返回；该来源拒绝或不可用时再按配置顺序回退询问其余来源，不影响换源或迁移玩家。
+- 登记表新增保存玩家的原始登录名，重名被追加数字改名的账户也能用登录名找回来源；旧版登记表无需手动改动，玩家下次登录时会自动补写。
+
 ## 版本支持情况
 |   Minecraft    | Forge | Fabric | NeoForge |
 |:--------------:|:-----:|:------:|:--------:|
